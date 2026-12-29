@@ -56,3 +56,16 @@ python looped/check_reference.py DIR   # 공개된 Ouro 코드와 출력 비교 
 ```
 
 항상 4번 반복하며 조기 종료는 쓰지 않습니다. 아직 Jetson과 실제 가중치로는 실행하지 않았습니다.
+
+## 보드 한 대에서 점검
+
+2.6B 전체는 한 대에 들어가지 않아서, 두 가지를 나눠 확인합니다.
+
+```bash
+python looped/board_check.py weights --model-dir DIR --out check.jsonl   # tokenizer.json과 tokenizers 패키지 필요
+python looped/board_check.py memory --model-dir DIR --replication 4 --max-ctx 4096 --out check.jsonl
+```
+
+- `weights`: 층을 하나씩 디스크에서 읽어 영어 문단을 통과시키고 손실값을 출력합니다. 가중치를 제대로 읽으면 무작위 추측(10.8)보다 훨씬 낮아야 합니다.
+- `memory`: 6대 중 한 노드의 몫만 올려 KV 캐시를 끝까지 채우고, 최대 메모리와 토큰당 계산 시간을 잽니다.
+- 보드의 남은 메모리가 300 MiB 아래로 떨어지면 스스로 멈춥니다(종료 코드 3).

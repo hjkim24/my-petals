@@ -117,7 +117,7 @@ class NodeModel:
         self.device, self.dtype = weights.device, weights.dtype
         logical = placement.node_logical_layers(node)
         self.layers = {
-            i: {t.split(".")[-1]: weights.get(f"model.layers.{i}.{t}.weight") for t in LAYER_TENSORS}
+            i: self.load_layer(weights, i)
             for i in sorted({s % cfg.num_hidden_layers for s in logical})
         }
         self.norm = weights.get("model.norm.weight")
@@ -126,8 +126,16 @@ class NodeModel:
         # Allocated once: growing a cache by concatenation would need twice the memory at the peak.
         shape = (2, 1, cfg.num_attention_heads, max_ctx, cfg.head_dim)
         self.kv = {s: torch.zeros(shape, device=self.device, dtype=self.dtype) for s in logical}
+        self.inv_freq = self.make_inv_freq(cfg, self.device)
+
+    @staticmethod
+    def load_layer(weights, i):
+        return {t.split(".")[-1]: weights.get(f"model.layers.{i}.{t}.weight") for t in LAYER_TENSORS}
+
+    @staticmethod
+    def make_inv_freq(cfg, device):
         d = cfg.head_dim
-        self.inv_freq = 1.0 / (cfg.rope_theta ** (torch.arange(0, d, 2, device=self.device).float() / d))
+        return 1.0 / (cfg.rope_theta ** (torch.arange(0, d, 2, device=device).float() / d))
 
     def memory(self):
         size = lambda t: 0 if t is None else t.element_size() * t.nelement()
@@ -157,6 +165,9 @@ class NodeModel:
     @torch.inference_mode()
     def run_visit(self, visit, x, pos):
         """Run one visit on x of shape (1, tokens, hidden); pos is the position of the first token."""
+        return self.run_layers(self.placement.logical_layers(visit), x, pos)
+
+    def run_layers(self, logical, x, pos):
         q_len = x.shape[1]
         angle = torch.outer(torch.arange(pos, pos + q_len, device=self.device).float(), self.inv_freq)
         angle = torch.cat((angle, angle), dim=-1)
@@ -164,7 +175,7 @@ class NodeModel:
         mask = None
         if q_len > 1:  # True = may attend
             mask = torch.ones(q_len, pos + q_len, dtype=torch.bool, device=self.device).tril(pos)
-        for s in self.placement.logical_layers(visit):
+        for s in logical:
             x = self._layer(s, x, pos, cos, sin, mask)
             if (s + 1) % self.cfg.num_hidden_layers == 0:  # end of a loop
                 x = rms_norm(x, self.norm, self.cfg.rms_norm_eps)

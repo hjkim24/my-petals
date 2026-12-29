@@ -10,6 +10,7 @@ import time
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import memguard
 from model import Config, NodeModel, Placement, Weights
 from ring import DATA, HELLO, REPORT, STOP, Ring, pack, pack_json, unpack
 
@@ -120,6 +121,8 @@ class Driver:
 
 def main():
     a = parse()
+    if a.device.startswith("cuda"):  # boards share memory between CPU and GPU, and other people use them
+        memguard.start()
     if a.threads:
         torch.set_num_threads(a.threads)
     cfg = Config.load(a.model_dir)
