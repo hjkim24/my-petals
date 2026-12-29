@@ -175,6 +175,7 @@ try:
         from multiaddr import Multiaddr
         import asyncio
         from hivemind.p2p import P2P
+        P2P.DHT_MODE_MAPPING["off"] = {}  # hivemind의 "client"는 DHT를 끄지 않으므로 옵션 없이 띄우는 항목을 더한다
         D = s0.config.hidden_size; key = "mini_petals:stage2"
         generate(torch.randint(3, V, (1, 8), generator=g).to(dev), 3)  # 서버 발견
         addr = {}
@@ -198,7 +199,7 @@ try:
             async def swap():
                 # libp2p DHT가 서버의 실제 주소를 알려 주면 중계기를 건너뛰고 직접 연결될 수 있어, DHT와 수신 대기를 끈 클라이언트를 쓴다
                 for _ in range(10):
-                    old, tx.p2p = tx.p2p, await P2P.create(dht_mode="client", no_listen=True, auto_nat=False, nat_port_map=False, use_relay=False)
+                    old, tx.p2p = tx.p2p, await P2P.create(dht_mode="off", no_listen=True, auto_nat=False, nat_port_map=False, use_relay=False)
                     await old.shutdown()
                     for i, k in enumerate(tx.stage_keys):
                         await tx.p2p._client.connect(tx.remote_info[k]["peer_id"], [Multiaddr(want[tx.remote_info[k]["peer_id"].to_base58()])])
