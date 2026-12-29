@@ -54,7 +54,7 @@ def spawn(name, stage, i, peers=""):
     log = f"{LOGD}/{name}.log"
     p = subprocess.Popen([sys.executable, "-m", "src.main", "--model", a.model, "--splits", a.splits, "--stage", str(stage),
         "--dtype", a.dtype, "--dht_port", str(18000 + 2 * i), "--rpc_port", str(18001 + 2 * i), "--request_timeout", "600",
-        "--dht_initial_peers", peers], stdout=open(log, "w"), stderr=subprocess.STDOUT, start_new_session=True)
+        "--dht_initial_peers", peers, "--warmup"], stdout=open(log, "w"), stderr=subprocess.STDOUT, start_new_session=True)
     procs[name] = p
     t = time.time()
     while time.time() - t < 180:
@@ -199,7 +199,7 @@ try:
                     for m in modes:
                         for r in range(-1, a.repeat):  # r=-1은 워밍업이며 기록하지 않음
                             if r < 0 and m == "sequential": continue
-                            sid = str(uuid.uuid4()); mem = check_memory()
+                            sid = str(uuid.uuid4()); mem = check_memory(); c0 = tx.compute_s
                             if m == "restart":
                                 ids = torch.randint(3, V, (1, P + N), generator=g).to(dev)
                                 t = time.perf_counter()
@@ -211,8 +211,9 @@ try:
                                 tx.replay_mode = m
                                 md = MSGPackSerializer.dumps({"session_id": sid, "temperature": 0.0})
                                 t = time.perf_counter(); tx._run_async(tx._replay_past_inputs(key, sid, md)); el = time.perf_counter() - t
+                            comp = tx.compute_s - c0
                             tx.client_cache.clear()
-                            if r >= 0: res.append(dict(N=N, P=P, rtt_ms=rtt, bw=bw, mode=m, rep=r, s=round(el, 4), mem_mb=mem))
+                            if r >= 0: res.append(dict(N=N, P=P, rtt_ms=rtt, bw=bw, mode=m, rep=r, s=round(el, 4), compute_s=round(comp, 4), mem_mb=mem))
                         print(res[-1], flush=True)
                         if a.out: json.dump(res, open(a.out, "w"), indent=1)
             kill("proxy")

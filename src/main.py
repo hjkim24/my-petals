@@ -323,6 +323,19 @@ def run_stage_server(args, device, splits):
     else:
         raise ValueError("stage must be 1, 2, or 3 for server")
 
+    if args.warmup:
+        # 첫 GPU 연산의 초기화 시간이 복구 시간에 섞이지 않도록, 등록하기 전에 한 번 계산해 둔다
+        param = next(stage_model.parameters())
+        for n in (512, 128, 128):
+            x = torch.zeros(1, n, stage_model.config.hidden_size, dtype=param.dtype, device=device)
+            _, past = stage_model(x, position_ids=torch.arange(n, device=device)[None], attention_mask=None, past_key_values=None, use_cache=True)
+        for i in range(4):
+            _, past = stage_model(x[:, :1], position_ids=torch.tensor([[n + i]], device=device), attention_mask=None, past_key_values=past, use_cache=True)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        del x, past
+        logger.info("Warmup done")
+
     dht_peers = args.dht_initial_peers.split(",") if args.dht_initial_peers else []
     initial_peers_list = _format_initial_peers(args.dht_initial_peers)
     local_ip = _get_local_ip()
@@ -515,6 +528,7 @@ def main():
     parser.add_argument("--rpc_port", type=int, default=8001)
     parser.add_argument('--stage', type=int, required=True, choices=[0, 1, 2, 3],
                        help='Stage number (0=client, 1/2 mid, 3 final server)')
+    parser.add_argument('--warmup', action='store_true', help='서버를 등록하기 전에 GPU를 예열')
     parser.add_argument('--request_timeout', type=float, default=30.0,
                        help='Timeout for RPC requests in seconds')
     parser.add_argument('--temperature', type=float, default=1.0, help='Sampling temperature (client->stage3)')

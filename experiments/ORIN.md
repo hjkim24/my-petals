@@ -24,6 +24,8 @@ experiments/serve.sh 2 $PEER DIR    # stage 2와 예비 서버 (두 장치)
 experiments/serve.sh 3 $PEER DIR
 ```
 
+서버는 등록하기 전에 GPU를 예열합니다(`--warmup`). `COLD=1`로 띄우면 예열하지 않아, 막 켜진 예비 서버의 초기화 시간까지 볼 수 있습니다.
+
 끝낼 때는 `touch DIR/stop` 뒤에 `kill -9 -- -$(cat DIR/server.pid)`를 실행합니다.
 
 ## 측정 (클라이언트)

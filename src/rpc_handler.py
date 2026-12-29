@@ -2,6 +2,7 @@
 RPC handler for Stage1 server using hivemind ConnectionHandler.
 """
 import asyncio
+import time
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Dict, List, Optional
 
@@ -251,6 +252,7 @@ class StageConnectionHandler(ConnectionHandler):
         # Position IDs 로그
         # logger.info(f"[{session_id[:8]}] {stage_name}: Position IDs={pos_ids.tolist()}, past_len={past_len}")
 
+        t_compute = time.perf_counter()
         with torch.inference_mode():
             cfg_dtype = getattr(getattr(self.stage_model, "config", None), "torch_dtype", None)
             
@@ -324,8 +326,12 @@ class StageConnectionHandler(ConnectionHandler):
 
         # 일괄 replay는 KV 캐시 복원만 필요하므로 출력 텐서를 돌려보내지 않는다.
         if is_replay and metadata.get("ack_only", False):
+            # GPU 연산은 비동기이므로, 기다리지 않으면 KV 캐시가 만들어지기 전에 완료 신호가 나간다.
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
             ack = serialize_torch_tensor(torch.zeros(1, dtype=torch.long))
-            return runtime_pb2.ExpertResponse(tensors=[ack], metadata=MSGPackSerializer.dumps({"session_id": session_id}))
+            return runtime_pb2.ExpertResponse(tensors=[ack], metadata=MSGPackSerializer.dumps(
+                {"session_id": session_id, "compute_s": time.perf_counter() - t_compute}))
 
         if self.final_stage:
             logits = outputs
@@ -360,7 +366,7 @@ class StageConnectionHandler(ConnectionHandler):
             # sampled_prob = probs[0, next_token_id].item()
             # logger.info(f"[{session_id[:8]}] {stage_name} [FINAL]: Sampled token={next_token_id}, "
             #            f"probability={sampled_prob:.4f}, logits shape={next_token_logits.shape}")
-            response_metadata = {"token_id": next_token_id, "session_id": session_id}
+            response_metadata = {"token_id": next_token_id, "session_id": session_id, "compute_s": time.perf_counter() - t_compute}
             token_tensor = torch.tensor([[next_token_id]], device=self.device, dtype=torch.long)
             serialized_token = serialize_torch_tensor(token_tensor.cpu())
             return runtime_pb2.ExpertResponse(
@@ -380,7 +386,7 @@ class StageConnectionHandler(ConnectionHandler):
                 logger.warning(f"[{session_id[:8]}] {stage_name} [INTERMEDIATE]: ⚠️ Large activation values detected! "
                              f"min={hidden_out.min().item():.4f}, max={hidden_out.max().item():.4f}")
             serialized_hidden = serialize_torch_tensor(hidden_out.cpu())
-            response_metadata = {"session_id": session_id}
+            response_metadata = {"session_id": session_id, "compute_s": time.perf_counter() - t_compute}
             return runtime_pb2.ExpertResponse(
                 tensors=[serialized_hidden],
                 metadata=MSGPackSerializer.dumps(response_metadata),

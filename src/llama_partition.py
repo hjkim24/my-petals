@@ -218,6 +218,9 @@ def _convert_layers(raw_layers: nn.ModuleList, config) -> nn.ModuleList:
                 else:
                     # Non-quantized: use standard conversion with load_state_dict
                     opt_layer = OptimizedLlamaDecoderLayer(config)
+                    # 새 레이어는 fp32로 만들어지므로 가중치만 원래 dtype으로 맞춘다 (rotary inv_freq 버퍼는 fp32 유지)
+                    for param in opt_layer.parameters():
+                        param.data = param.data.to(next(layer.parameters()).dtype)
                     missing, unexpected = opt_layer.load_state_dict(layer.state_dict(), strict=False)
                     if missing or unexpected:
                         logger.warning(

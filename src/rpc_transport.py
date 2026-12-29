@@ -82,6 +82,7 @@ class RpcTransport:
         # "sequential"은 과거 스텝마다 RPC를 한 번씩 보낸다.
         self.replay_mode: str = "batch"
         self.replay_chunk: int = 0  # 0이면 분할하지 않음
+        self.compute_s: float = 0.0  # 서버 계산 시간 누적값
         self.last_recovery: Optional[Dict[str, float]] = None  # 마지막 복구의 구간별 소요 시간
 
         initial_peers_list = self._format_initial_peers(dht_initial_peers)
@@ -379,6 +380,11 @@ class RpcTransport:
                 logger.warning(f"Failed to deserialize token tensor: {e}")
         return None
 
+    def _add_compute(self, response: runtime_pb2.ExpertResponse):
+        """서버가 알려 준 계산 시간을 누적한다 (측정용)."""
+        if response.metadata:
+            self.compute_s += float(MSGPackSerializer.loads(response.metadata).get("compute_s", 0.0))
+
     async def _call_stage_unary(
         self, stage_key: str, serialized_tensors: list, metadata: bytes, timeout: float, expect_hidden: bool
     ):
@@ -395,6 +401,7 @@ class RpcTransport:
             ),
             timeout=timeout,
         )
+        self._add_compute(response)
 
         if expect_hidden:
             if not response.tensors:
@@ -426,7 +433,11 @@ class RpcTransport:
 
         tensors = []
         token_id: Optional[int] = None
+        first = True
         async for response in aiter_with_timeout(outputs, timeout):
+            if first:
+                self._add_compute(response)
+                first = False
             if expect_hidden:
                 tensors.extend(response.tensors)
             else:
@@ -580,11 +591,13 @@ class RpcTransport:
                         logger.info(f"Replaying {past_count} past inputs to {stage_key} for session {session_id[:8]}")
                         try:
                             t_replay = time.perf_counter()
+                            compute_before = self.compute_s
                             await self._replay_past_inputs(stage_key, session_id, metadata)
                             recovery = {
                                 "detect_s": detect_s,
                                 "discover_s": t_replay - t_recovery,
                                 "replay_s": time.perf_counter() - t_replay,
+                                "replay_compute_s": self.compute_s - compute_before,
                                 "past_inputs": past_count,
                             }
                             logger.info(f"Replay completed successfully for {stage_key} (session {session_id[:8]})")
