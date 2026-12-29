@@ -20,11 +20,14 @@ ap.add_argument("--decoded", default="32,64,128,256")
 ap.add_argument("--rtt_ms", default="0,20,50,100")
 ap.add_argument("--bw_mbps", type=float, default=0, help="0=무제한")
 ap.add_argument("--chunks", default="")
+ap.add_argument("--peers", default="", help="이미 다른 장치에서 실행 중인 서버의 DHT multiaddr (지정하면 서버를 띄우지 않음)")
+ap.add_argument("--kill_cmd", default="", help="--peers와 e2e를 함께 쓸 때 장애를 주입할 명령. {peer}는 사용 중인 stage2의 PeerID로 치환")
 ap.add_argument("--no_sequential", action="store_true", help="interf에서 순차 재전송 생략")
 ap.add_argument("--repeat", type=int, default=3)
 ap.add_argument("--threads", default="2")
 ap.add_argument("--out", default="")
 a = ap.parse_args()
+if a.peers and a.mode == "e2e" and not a.kill_cmd: ap.error("--peers와 e2e에는 --kill_cmd가 필요합니다")
 if a.out: a.out = os.path.abspath(a.out)
 os.environ["OMP_NUM_THREADS"] = a.threads
 os.chdir(a.root); sys.path.insert(0, a.root)
@@ -59,11 +62,14 @@ sp = [int(x) for x in a.splits.split(",")]
 dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 res = []
 try:
-    maddr, _ = spawn("s1", 1, 0)
-    _, id2 = spawn("s2", 2, 1, maddr)
-    spawn("s3", 3, 2, maddr)
-    if a.mode == "e2e":
-        _, id2b = spawn("s2b", 2, 3, maddr)
+    if a.peers:
+        maddr = a.peers
+    else:
+        maddr, _ = spawn("s1", 1, 0)
+        _, id2 = spawn("s2", 2, 1, maddr)
+        spawn("s3", 3, 2, maddr)
+        if a.mode == "e2e":
+            spawn("s2b", 2, 3, maddr)
     s0 = Stage0(load_stage_model(a.model, dev, role="stage0", end=sp[0], dtype=dt), sp[0]).to(dev)
     tx = RpcTransport(device=dev, stage=0, dht_initial_peers=[maddr], timeout=600, temperature=0.0)
     if a.replay_mode: tx.replay_mode = a.replay_mode
@@ -89,7 +95,8 @@ try:
         def fail(i):  # 현재 사용 중인 stage2 서버를 강제 종료
             if i == a.kill_at:
                 used = tx.remote_info["mini_petals:stage2"]["peer_id"].to_base58()
-                kill("s2" if used == id2 else "s2b")
+                if a.peers: subprocess.run(a.kill_cmd.replace("{peer}", used), shell=True, check=True)
+                else: kill("s2" if used == id2 else "s2b")
         _, out, times = generate(ids, a.new_tokens, fail)
         first = next((i for i, (x, y) in enumerate(zip(ref, out)) if x != y), None)
         res.append(dict(mode="e2e", replay=a.replay_mode or "original", match=ref == out, first_mismatch=first, kill_at=a.kill_at,
