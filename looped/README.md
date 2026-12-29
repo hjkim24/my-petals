@@ -1,32 +1,41 @@
 # 루프 트랜스포머 분산 추론 실행기
 
-Ouro-1.4B(24개 층을 4번 반복)를 여러 노드에 나눠 돌리면서, 가중치를 몇 배로 복제할지(`--replication`)에 따른 속도와 메모리를 잽니다. 노드는 고리 모양으로 이어져 다음 노드에 직접 보내고, 중앙 클라이언트를 거치지 않습니다.
+Ouro-2.6B(48개 층을 4번 반복)를 Orin Nano 6대에 나눠 돌리면서, 가중치를 몇 배로 복제할지(`--replication`)에 따른 속도와 메모리를 잽니다. 노드는 고리 모양으로 이어져 다음 노드에 직접 보내고, 중앙 클라이언트를 거치지 않습니다.
 
-| 노드 4대 | 노드당 층 | 토큰당 전송 | 가중치+KV, 4096토큰 | 8192토큰 |
-|---|---|---|---|---|
-| `--replication 1` (루프 배치) | 6 | 16 | 1.32 GiB | 2.07 GiB |
-| `--replication 2` | 12 | 8 | 1.90 GiB | 2.65 GiB |
-| `--replication 4` (펼친 배치) | 24 (전체) | 4 | 3.05 GiB | 3.80 GiB |
-| 노드 1대 | 24 | 0 | 5.68 GiB | 8.68 GiB |
+| 배치 | 노드당 층 | 토큰당 전송 | 가중치+KV, 2048토큰 | 4096토큰 | 8192토큰 |
+|---|---|---|---|---|---|
+| 6대, `--replication 1` (루프 배치) | 8 | 24 | 1.27 GiB | 1.77 GiB | 2.77 GiB |
+| 6대, `--replication 2` | 16 | 12 | 2.03 GiB | 2.53 GiB | 3.53 GiB |
+| 6대, `--replication 4` (펼친 배치) | 32 | 6 | 3.56 GiB | 4.06 GiB | 5.06 GiB |
+| 1대 | 48 | 0 | 7.97 GiB | 10.97 GiB | 16.97 GiB |
 
 BF16 계산값입니다. 여러 노드일 때 0번 노드는 임베딩과 출력층 0.38 GiB가 더 필요하고, 1대 행에는 이미 포함했습니다. PyTorch와 CUDA가 쓰는 메모리는 들어 있지 않습니다. 모델 설정의 최대 길이는 65536토큰입니다.
 
 ## 보드에서 실행
 
-필요한 것: PyTorch, numpy, safetensors, 그리고 [Ouro-1.4B](https://huggingface.co/ByteDance/Ouro-1.4B)의 `config.json`과 `model.safetensors`. transformers는 필요 없습니다.
+필요한 것: PyTorch, numpy, safetensors, 그리고 [Ouro-2.6B](https://huggingface.co/ByteDance/Ouro-2.6B)의 `config.json`과 `model.safetensors`(5.3GB). transformers는 필요 없습니다.
 
-네 보드에서 `--node`만 0~3으로 바꿔 같은 명령을 실행합니다. 순서는 상관없습니다.
+여섯 보드에서 `--node`만 0~5로 바꿔 같은 명령을 실행합니다. 순서는 상관없습니다.
 
 ```bash
-python looped/run_node.py --node 0 --hosts IP0:7000,IP1:7000,IP2:7000,IP3:7000 \
-  --model-dir ~/ouro-1.4b --replication 1 --max-ctx 4096 \
+python looped/run_node.py --node 0 --hosts IP0:7000,IP1:7000,IP2:7000,IP3:7000,IP4:7000,IP5:7000 \
+  --model-dir ~/ouro-2.6b --replication 1 --max-ctx 4096 \
   --prompt-len 4000 --gen 64 --rtt-ms 0,2,10,50 --repeats 3 --out results.jsonl
 ```
 
 - 측정 관련 옵션(`--prompt-len` 이하)은 0번 노드의 값만 쓰입니다.
-- 1대 기준값은 `--hosts IP0:7000 --replication 4`로 잽니다.
+- 프롬프트는 지연 없이 한 번만 처리하고, 그 KV 캐시에서 지연별 생성을 반복합니다. 프롬프트 처리 시간도 지연별로 재려면 `--prefill-each`를 붙입니다.
 - 가중치 없이 먼저 시험하려면 `--random-weights`를 붙입니다(`config.json`만 필요).
 - 포트에는 인증이 없으니 실험실 내부망에서만 쓰세요.
+
+## 실험 계획
+
+1. **지연과 속도**: 문맥 4096토큰(프롬프트 4000)에서 복제 1, 2, 4배마다 왕복 지연 0, 2, 10, 50ms의 토큰당 시간을 3번씩 잽니다. 그림 1.
+2. **메모리와 문맥 길이**: 복제 배수마다 `--max-ctx` 2048, 4096, 8192로 띄워 노드별 최대 메모리를 기록하고, 어디까지 들어가는지 봅니다. 표 1.
+3. **예측식 확인**: 토큰당 시간 = 계산 시간 + 전송 횟수 x 편도 지연. 지연 0에서 잰 값으로 나머지를 예측해 비교합니다.
+4. **대조**: 가능하면 한 지점을 `tc netem`으로 다시 잽니다.
+
+1대 기준값은 2048토큰에서도 보드 메모리(7.4 GiB)를 넘어 잴 수 없습니다.
 
 ## 네트워크 지연
 
@@ -35,7 +44,7 @@ python looped/run_node.py --node 0 --hosts IP0:7000,IP1:7000,IP2:7000,IP3:7000 \
 ## 한 컴퓨터에서 시험
 
 ```bash
-python looped/run_local.py --nodes 4 --replication 1 --model-dir DIR --random-weights --max-ctx 1024 --device cpu
+python looped/run_local.py --nodes 6 --replication 1 --model-dir DIR --random-weights --max-ctx 1024 --device cpu
 python looped/check_reference.py DIR   # 공개된 Ouro 코드와 출력 비교 (transformers 4.55 필요)
 ```
 

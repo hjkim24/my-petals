@@ -30,6 +30,7 @@ def parse():
     p.add_argument("--prompt-ids", help="JSON list of token ids; replaces the random prompt")
     p.add_argument("--gen", type=int, default=32)
     p.add_argument("--prefill-chunk", type=int, default=256)
+    p.add_argument("--prefill-each", action="store_true", help="redo the prompt, with the delay, for every run")
     p.add_argument("--rtt-ms", default="0", help="comma-separated emulated round-trip times")
     p.add_argument("--mbps", type=float, default=0, help="emulated link rate, 0 = no limit")
     p.add_argument("--repeats", type=int, default=3)
@@ -95,11 +96,14 @@ class Driver:
         logits = (x[0, -1] @ self.model.head.T).float().cpu()
         return logits, compute + time.perf_counter() - start
 
-    def generate(self, prompt, gen, chunk, delay, rate):
+    def prefill(self, prompt, chunk, delay, rate):
         start = time.perf_counter()
         for pos in range(0, len(prompt), chunk):
             logits, _ = self.step(prompt[pos:pos + chunk], pos, delay, rate)
-        prefill = time.perf_counter() - start
+        return logits, time.perf_counter() - start
+
+    def decode(self, prompt, logits, gen, delay, rate):
+        """Generate from the prompt's cache. Entries after the prompt are overwritten, so this can be repeated."""
         tokens, step_s, compute_s, all_logits = [int(logits.argmax())], [], [], [logits]
         self.messages = 0
         for i in range(gen):
@@ -109,7 +113,7 @@ class Driver:
             compute_s.append(compute)
             tokens.append(int(logits.argmax()))
             all_logits.append(logits)
-        return dict(prefill_s=prefill, token_ms=1e3 * statistics.mean(step_s), token_ms_p50=1e3 * statistics.median(step_s),
+        return dict(token_ms=1e3 * statistics.mean(step_s), token_ms_p50=1e3 * statistics.median(step_s),
                     compute_ms=1e3 * statistics.mean(compute_s), messages_per_token=self.messages / gen,
                     tokens=tokens), torch.stack(all_logits)
 
@@ -147,11 +151,19 @@ def main():
     if len(prompt) + a.gen > a.max_ctx:
         raise SystemExit("prompt + generated tokens exceed --max-ctx")
     drv, rate = Driver(ring, model), a.mbps * 1e6 / 8
-    drv.generate(prompt[:16], 2, a.prefill_chunk, 0.0, 0.0)  # warm-up; its KV entries are overwritten
+    warm, _ = drv.prefill(prompt[:16], a.prefill_chunk, 0.0, 0.0)  # its KV entries are overwritten
+    drv.decode(prompt[:16], warm, 2, 0.0, 0.0)
+    if not a.prefill_each:
+        first, prefill_s = drv.prefill(prompt, a.prefill_chunk, 0.0, 0.0)
+        prefill_rtt = 0.0
     rows = []
     for rtt in (float(v) for v in a.rtt_ms.split(",")):
         for rep in range(a.repeats):
-            res, logits = drv.generate(prompt, a.gen, a.prefill_chunk, rtt / 2e3, rate)
+            if a.prefill_each:
+                first, prefill_s = drv.prefill(prompt, a.prefill_chunk, rtt / 2e3, rate)
+                prefill_rtt = rtt
+            res, logits = drv.decode(prompt, first, a.gen, rtt / 2e3, rate)
+            res.update(prefill_s=prefill_s, prefill_rtt_ms=prefill_rtt)
             if a.save_logits and not rows:
                 torch.save({"prompt": prompt, "logits": logits, "tokens": res["tokens"]}, a.save_logits)
             rows.append({**settings, "rtt_ms": rtt, "mbps": a.mbps, "repeat": rep, "prompt_len": len(prompt), "gen": a.gen, **res})
