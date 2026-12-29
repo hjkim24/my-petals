@@ -173,6 +173,8 @@ try:
     else:
         from hivemind import MSGPackSerializer
         from multiaddr import Multiaddr
+        import asyncio
+        from hivemind.p2p import P2P
         D = s0.config.hidden_size; key = "mini_petals:stage2"
         generate(torch.randint(3, V, (1, 8), generator=g).to(dev), 3)  # 서버 발견
         addr = {}
@@ -186,17 +188,32 @@ try:
             px = subprocess.Popen([sys.executable, os.path.join(a.root, "experiments/net_proxy.py"), str(rtt), str(bw)] +
                                   [f"{base + i}={addr[k]}" for i, k in enumerate(tx.stage_keys)], stdout=subprocess.PIPE, text=True, start_new_session=True)
             procs["proxy"] = px; assert px.stdout.readline().strip() == "ready"
-            old = tx.p2p
+            want = {tx.remote_info[k]["peer_id"].to_base58(): f"/ip4/127.0.0.1/tcp/{base + i}" for i, k in enumerate(tx.stage_keys)}
+            async def via_proxy():
+                """세 stage와의 연결이 모두 중계기를 지나는지 확인한다."""
+                got = {}
+                for x in await tx.p2p.list_peers():
+                    got.setdefault(x.peer_id.to_base58(), set()).update(map(str, x.addrs))
+                return all(got.get(pid) == {ad} for pid, ad in want.items()), got
             async def swap():
-                tx.p2p = await tx._create_p2p()
-                for i, k in enumerate(tx.stage_keys):
-                    await tx.p2p._client.connect(tx.remote_info[k]["peer_id"], [Multiaddr(f"/ip4/127.0.0.1/tcp/{base + i}")])
-                await old.shutdown()
+                # libp2p DHT가 서버의 실제 주소를 알려 주면 중계기를 건너뛰고 직접 연결될 수 있어, DHT와 수신 대기를 끈 클라이언트를 쓴다
+                for _ in range(10):
+                    old, tx.p2p = tx.p2p, await P2P.create(dht_mode="client", no_listen=True, auto_nat=False, nat_port_map=False, use_relay=False)
+                    await old.shutdown()
+                    for i, k in enumerate(tx.stage_keys):
+                        await tx.p2p._client.connect(tx.remote_info[k]["peer_id"], [Multiaddr(want[tx.remote_info[k]["peer_id"].to_base58()])])
+                    await asyncio.sleep(3)
+                    ok, got = await via_proxy()
+                    if ok: return
+                    print("RECONNECT", got, flush=True)
+                raise RuntimeError("중계기를 거치는 연결을 만들지 못함")
             tx._run_async(swap())
             generate(torch.randint(3, V, (1, 8), generator=g).to(dev), 6)
             for P in map(int, str(a.prompt_lens or a.prompt_len).split(",")):
                 for N in map(int, a.decoded.split(",")):
                     for m in modes:
+                      for attempt in range(5):
+                        n0 = len(res)
                         for r in range(-1, a.repeat):  # r=-1은 워밍업이며 기록하지 않음
                             if r < 0 and m == "sequential": continue
                             sid = str(uuid.uuid4()); mem = check_memory(); c0 = tx.compute_s
@@ -214,8 +231,12 @@ try:
                             comp = tx.compute_s - c0
                             tx.client_cache.clear()
                             if r >= 0: res.append(dict(N=N, P=P, rtt_ms=rtt, bw=bw, mode=m, rep=r, s=round(el, 4), compute_s=round(comp, 4), mem_mb=mem))
-                        print(res[-1], flush=True)
-                        if a.out: json.dump(res, open(a.out, "w"), indent=1)
+                        ok, got = tx._run_async(via_proxy())
+                        if ok: break
+                        del res[n0:]; print("BYPASS, 이 조건을 다시 측정", got, flush=True); tx._run_async(swap())
+                      else: raise RuntimeError("중계기 우회가 반복됨")
+                      print(res[-1], flush=True)
+                      if a.out: json.dump(res, open(a.out, "w"), indent=1)
             kill("proxy")
 finally:
     for n in procs: kill(n)
