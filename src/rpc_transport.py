@@ -83,9 +83,6 @@ class RpcTransport:
         self.replay_mode: str = "batch"
         self.replay_chunk: int = 0  # 0이면 분할하지 않음
         self.last_recovery: Optional[Dict[str, float]] = None  # 마지막 복구의 구간별 소요 시간
-        # 실험용 네트워크 에뮬레이션: RPC마다 emu_rtt(초) + 전송 바이트 / emu_bw(byte/s) 만큼 대기
-        self.emu_rtt: float = 0.0
-        self.emu_bw: float = 0.0
 
         initial_peers_list = self._format_initial_peers(dht_initial_peers)
 
@@ -468,8 +465,11 @@ class RpcTransport:
             session_id: Replay 시 필요
         """
         max_recovery_attempts = 3
+        recovery: Optional[Dict[str, float]] = None
+        t_first = time.perf_counter()
         
         for attempt in range(max_recovery_attempts):
+            t_call = time.perf_counter()
             try:
                 # 기존 RPC 호출
                 # serialized_tensors[0]는 runtime_pb2.Tensor protobuf 메시지이므로 크기 계산 방법이 다름
@@ -489,8 +489,13 @@ class RpcTransport:
                 else:
                     size = 0
                 forward_fn = self._call_stage_stream if size > MAX_UNARY_PAYLOAD_SIZE // 2 else self._call_stage_unary
-                return await forward_fn(stage_key, serialized_tensors, metadata, timeout, expect_hidden)
+                result = await forward_fn(stage_key, serialized_tensors, metadata, timeout, expect_hidden)
+                if recovery is not None:
+                    now = time.perf_counter()
+                    self.last_recovery = {**recovery, "retry_s": now - t_call, "total_s": now - t_first, "attempts": attempt}
+                return result
             except (asyncio.TimeoutError, ConnectionError, RuntimeError, ValueError, P2PDaemonError, P2PHandlerError) as e:
+                detect_s = time.perf_counter() - t_call  # 실패한 호출을 시작한 뒤 오류를 받기까지
                 if is_replay:
                     # Replay 중 실패는 복구 불가
                     logger.error(f"Replay failed for {stage_key}: {e}")
@@ -547,9 +552,6 @@ class RpcTransport:
                         "maddrs": new_maddrs
                     }
 
-                    # ✅ force_refresh로 새 peer로 강제 재연결 준비
-                    await self._ensure_ready(stage_key, force_refresh=True)
-
                     
                     # P2P 연결 재설정
                     if self.p2p and new_maddrs:
@@ -579,7 +581,8 @@ class RpcTransport:
                         try:
                             t_replay = time.perf_counter()
                             await self._replay_past_inputs(stage_key, session_id, metadata)
-                            self.last_recovery = {
+                            recovery = {
+                                "detect_s": detect_s,
                                 "discover_s": t_replay - t_recovery,
                                 "replay_s": time.perf_counter() - t_replay,
                                 "past_inputs": past_count,
@@ -592,9 +595,6 @@ class RpcTransport:
                     
                     # 실패한 stage 제거 (복구 시도 완료)
                     self.failed_stages.discard(stage_key)
-                    
-                    # 재시도 전에 서버가 준비될 시간을 줌
-                    await asyncio.sleep(0.2)
                     
                     # 재시도
                     if attempt < max_recovery_attempts - 1:
@@ -617,11 +617,6 @@ class RpcTransport:
         if self.replay_chunk > 0:
             return list(merged.split(self.replay_chunk, dim=1))
         return [merged]
-
-    async def _emulate_network(self, num_bytes: int):
-        delay = self.emu_rtt + (num_bytes / self.emu_bw if self.emu_bw > 0 else 0.0)
-        if delay > 0:
-            await asyncio.sleep(delay)
 
     async def _replay_past_inputs(
         self,
@@ -685,14 +680,13 @@ class RpcTransport:
             # 재전송 (응답은 무시, KV 캐시 복구만 목적)
             try:
                 forward_fn = self._call_stage_stream if size > MAX_UNARY_PAYLOAD_SIZE // 2 else self._call_stage_unary
-                reply = await forward_fn(
+                await forward_fn(
                     stage_key,
                     [serialized],
                     replay_metadata,
                     self.timeout,
                     expect_hidden=True
                 )
-                await self._emulate_network(size + reply.element_size() * reply.nelement())
                 logger.debug(f"Replay step {idx+1}/{len(past_inputs)} completed for {stage_key} (session {session_id[:8]})")
             except Exception as e:
                 logger.error(f"Replay step {idx+1}/{len(past_inputs)} failed for {stage_key} (session {session_id[:8]}): {e}")

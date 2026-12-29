@@ -85,6 +85,7 @@ class StageConnectionHandler(ConnectionHandler):
         self.device = device
         self.request_timeout = request_timeout
         self._kv_cache: Dict[str, Optional[tuple]] = {}
+        self.max_sessions = 16  # 끝난 세션의 KV 캐시가 계속 쌓이지 않도록 제한
         self._default_temperature = 0.8
         self._default_top_p = 0.9
         self._default_top_k = 0
@@ -316,7 +317,10 @@ class StageConnectionHandler(ConnectionHandler):
                 f"[{session_id[:8]}] {stage_name}: No KV cache returned from model "
                 f"(use_cache=True but new_past is None)"
             )
+        self._kv_cache.pop(session_id, None)
         self._kv_cache[session_id] = new_past
+        while len(self._kv_cache) > self.max_sessions:  # 가장 오래 쓰지 않은 세션부터 제거
+            self._kv_cache.pop(next(iter(self._kv_cache)))
 
         # 일괄 replay는 KV 캐시 복원만 필요하므로 출력 텐서를 돌려보내지 않는다.
         if is_replay and metadata.get("ack_only", False):

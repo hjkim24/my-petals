@@ -15,21 +15,27 @@
 
 ## 서버 실행
 
+각 장치에서 `serve.sh`를 `nohup`으로 띄웁니다. 서버가 강제 종료되면 새 PeerID로 다시 시작합니다.
+
 ```bash
-# stage 1 (먼저 실행하고, 로그의 DHT multiaddr를 PEER로 사용)
-python -m src.main --model $MODEL --splits 5,11,17 --dtype fp16 --stage 1 --dht_port 8000 --rpc_port 8001 --request_timeout 600
-# stage 2, stage 2 예비, stage 3 (각 장치에서 --stage만 바꿔 실행)
-python -m src.main --model $MODEL --splits 5,11,17 --dtype fp16 --stage 2 --dht_port 8000 --rpc_port 8001 --request_timeout 600 --dht_initial_peers $PEER
+export MODEL=... PY=.../venv/bin/python DTYPE=fp16
+experiments/serve.sh 1 "" DIR       # stage 1. 로그의 /ip4/.../tcp/8000/p2p/... 를 PEER로 사용
+experiments/serve.sh 2 $PEER DIR    # stage 2와 예비 서버 (두 장치)
+experiments/serve.sh 3 $PEER DIR
 ```
+
+끝낼 때는 `touch DIR/stop` 뒤에 `kill -9 -- -$(cat DIR/server.pid)`를 실행합니다.
 
 ## 측정 (클라이언트)
 
 ```bash
-B="python experiments/recovery_bench.py"; C="--model $MODEL --dtype fp16 --peers $PEER"
-$B sweep  $C --prompt_len 128 --decoded 32,64,128,256 --rtt_ms 0,50 --repeat 5 --out sweep_orin.json
-$B interf $C --prompt_len 128 --decoded 384 --chunks 32,64,128,256 --no_sequential --repeat 10 --out interf_orin.json
-# 장애 주입: 사용 중인 stage 2의 PeerID가 {peer}로 들어가므로, 그 장치의 서버를 kill -9 하는 스크립트를 지정
-$B e2e    $C --replay_mode batch --kill_cmd "./kill_by_peer.sh {peer}"
+B="$PY experiments/recovery_bench.py"; C="--model $MODEL --dtype fp16 --peers $PEER"
+# 1) 재전송 시간: stage 2 서버 한 대만 켠 상태
+$B sweep $C --prompt_lens 128,512 --decoded 32,128,512 --rtt_ms 0,20,50 --bw_mbps 0,10 --repeat 5 --out sweep_orin.json
+# 2) 실제 강제 종료: stage 2 서버 두 대를 켠 상태. 두 장치에 SSH로 접속되는 PC에서 kill_watch.sh를 함께 실행
+#    PC:  experiments/kill_watch.sh 클라이언트 DIR stage2장치 예비장치
+$B e2e $C --prompt_len 128 --prompt_file experiments/prompt.txt --kill_ats 32,128,256 --replay_modes sequential,batch \
+   --new_tokens 16 --repeat 5 --kill_cmd "experiments/request_kill.sh DIR {peer}" --out e2e_orin.json
 ```
 
-`sweep`과 `interf`는 stage 2 서버 한 대만 켜 둔 상태에서 실행해야 항상 같은 장치를 측정합니다.
+RTT와 대역폭은 클라이언트에서 실행되는 `net_proxy.py`로 조절하므로 `tc`나 root 권한이 필요 없습니다.
