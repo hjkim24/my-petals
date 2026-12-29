@@ -27,6 +27,13 @@ class Guard(threading.Thread):
             time.sleep(0.02)
 
 
+def cap_cuda(floor_mib=300):
+    """Make PyTorch raise an out-of-memory error instead of taking the last of the shared CPU/GPU memory."""
+    import torch
+    total = torch.cuda.get_device_properties(0).total_memory
+    torch.cuda.set_per_process_memory_fraction(min(1.0, max(0.0, available_bytes() - floor_mib * 2**20) / total))
+
+
 def start(floor_mib=300):
     with open("/proc/self/oom_score_adj", "w") as f:
         f.write("1000")

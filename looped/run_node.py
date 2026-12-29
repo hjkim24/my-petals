@@ -134,6 +134,7 @@ def main():
     guard = None
     if a.device.startswith("cuda"):  # boards share memory between CPU and GPU, and other people use them
         guard = memguard.start()
+        memguard.cap_cuda()
     meters = (guard, power.start())
     if a.threads:
         torch.set_num_threads(a.threads)

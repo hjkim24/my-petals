@@ -96,6 +96,8 @@ def main():
     p.add_argument("--out", help="JSON lines file to append to")
     a = p.parse_args()
     guard = memguard.start()
+    if a.device.startswith("cuda"):
+        memguard.cap_cuda()
     cfg = Config.load(a.model_dir)
     w = Weights(cfg, a.model_dir, a.random_weights, torch.device(a.device), torch.bfloat16)
     res = check_weights(cfg, w, a.model_dir) if a.check == "weights" else check_memory(cfg, w, a, guard)
