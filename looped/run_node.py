@@ -11,6 +11,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import memguard
+import power
 from model import Config, NodeModel, Placement, Weights
 from ring import DATA, HELLO, REPORT, STOP, Ring, pack, pack_json, unpack
 
@@ -28,7 +29,7 @@ def parse():
     p.add_argument("--threads", type=int, default=0)
     # Node 0 only
     p.add_argument("--prompt-len", type=int, default=128)
-    p.add_argument("--prompt-ids", help="JSON list of token ids; replaces the random prompt")
+    p.add_argument("--prompt-ids", help="JSON list of token ids, cut to --prompt-len; replaces the random prompt")
     p.add_argument("--gen", type=int, default=32)
     p.add_argument("--prefill-chunk", type=int, default=256)
     p.add_argument("--prefill-each", action="store_true", help="redo the prompt, with the delay, for every run")
@@ -48,15 +49,17 @@ def timed_visit(model, visit, x, pos):
     return y, time.perf_counter() - start
 
 
-def report(model):
-    r = {"node": model.node, **model.memory(), "max_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024}
+def report(model, meters):
+    guard, meter = meters
+    r = {"lowest_available_bytes": guard.lowest if guard else None, "energy_j": meter.joules() if meter else None,
+         "node": model.node, **model.memory(), "max_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024}
     if model.device.type == "cuda":
         r["cuda_peak_bytes"] = torch.cuda.max_memory_allocated()
         r["cuda_reserved_bytes"] = torch.cuda.max_memory_reserved()
     return r
 
 
-def serve(ring, model, settings):
+def serve(ring, model, settings, meters):
     """Node 1..N-1: run each incoming visit and pass the result on."""
     while True:
         kind, visit, pos, tokens, delay, rate, compute, buf = ring.recv()
@@ -68,16 +71,23 @@ def serve(ring, model, settings):
                 raise SystemExit(f"settings differ from node 0: {json.loads(buf)} != {settings}")
             ring.send(HELLO, payload=bytes(buf))
         elif kind == REPORT:
-            ring.send(REPORT, payload=pack_json(json.loads(buf) + [report(model)]))
+            ring.send(REPORT, payload=pack_json(json.loads(buf) + [report(model, meters)]))
         else:
             ring.send(STOP)
             return
 
 
 class Driver:
-    def __init__(self, ring, model):
-        self.ring, self.model, self.place = ring, model, model.placement
+    def __init__(self, ring, model, meters):
+        self.ring, self.model, self.place, self.meters = ring, model, model.placement, meters
         self.messages = 0
+
+    def reports(self):
+        nodes = [report(self.model, self.meters)]
+        if self.ring:
+            self.ring.send(REPORT, payload=pack_json(nodes))
+            nodes = json.loads(self.ring.recv()[-1])
+        return nodes
 
     @torch.inference_mode()
     def step(self, ids, pos, delay, rate):
@@ -121,8 +131,10 @@ class Driver:
 
 def main():
     a = parse()
+    guard = None
     if a.device.startswith("cuda"):  # boards share memory between CPU and GPU, and other people use them
-        memguard.start()
+        guard = memguard.start()
+    meters = (guard, power.start())
     if a.threads:
         torch.set_num_threads(a.threads)
     cfg = Config.load(a.model_dir)
@@ -141,19 +153,21 @@ def main():
         nxt = hosts[(a.node + 1) % n]
         ring = Ring(int(hosts[a.node][1]), nxt[0], int(nxt[1]))
     if a.node:
-        return serve(ring, model, settings)
+        return serve(ring, model, settings, meters)
 
     if ring:
         ring.send(HELLO, payload=pack_json(settings))
         ring.recv()
     if a.prompt_ids:
         with open(a.prompt_ids) as f:
-            prompt = json.load(f)
+            prompt = json.load(f)[:a.prompt_len]
+        if len(prompt) < a.prompt_len:
+            raise SystemExit("--prompt-ids holds fewer tokens than --prompt-len")
     else:
         prompt = torch.randint(0, cfg.vocab_size, (a.prompt_len,), generator=torch.Generator().manual_seed(0)).tolist()
     if len(prompt) + a.gen > a.max_ctx:
         raise SystemExit("prompt + generated tokens exceed --max-ctx")
-    drv, rate = Driver(ring, model), a.mbps * 1e6 / 8
+    drv, rate = Driver(ring, model, meters), a.mbps * 1e6 / 8
     warm, _ = drv.prefill(prompt[:16], a.prefill_chunk, 0.0, 0.0)  # its KV entries are overwritten
     drv.decode(prompt[:16], warm, 2, 0.0, 0.0)
     if not a.prefill_each:
@@ -165,16 +179,19 @@ def main():
             if a.prefill_each:
                 first, prefill_s = drv.prefill(prompt, a.prefill_chunk, rtt / 2e3, rate)
                 prefill_rtt = rtt
+            before = drv.reports()
             res, logits = drv.decode(prompt, first, a.gen, rtt / 2e3, rate)
-            res.update(prefill_s=prefill_s, prefill_rtt_ms=prefill_rtt)
+            after = drv.reports()
+            used = [y["energy_j"] - x["energy_j"] for x, y in zip(before, after) if y["energy_j"] is not None]
+            res.update(prefill_s=prefill_s, prefill_rtt_ms=prefill_rtt, prefill_chunk=a.prefill_chunk,
+                       payload_bytes_per_token=res["messages_per_token"] * cfg.hidden_size * dtype.itemsize,
+                       joules_per_token=sum(used) / a.gen if len(used) == n else None)
             if a.save_logits and not rows:
                 torch.save({"prompt": prompt, "logits": logits, "tokens": res["tokens"]}, a.save_logits)
             rows.append({**settings, "rtt_ms": rtt, "mbps": a.mbps, "repeat": rep, "prompt_len": len(prompt), "gen": a.gen, **res})
             print({k: round(v, 2) if isinstance(v, float) else v for k, v in rows[-1].items() if k not in ("tokens", "hidden", "layers", "loops")}, flush=True)
-    nodes = [report(model)]
+    nodes = drv.reports()
     if ring:
-        ring.send(REPORT, payload=pack_json(nodes))
-        nodes = json.loads(ring.recv()[-1])
         ring.send(STOP)
         ring.recv()
     for r in nodes:
