@@ -1,0 +1,42 @@
+# 루프 트랜스포머 분산 추론 실행기
+
+Ouro-1.4B(24개 층을 4번 반복)를 여러 노드에 나눠 돌리면서, 가중치를 몇 배로 복제할지(`--replication`)에 따른 속도와 메모리를 잽니다. 노드는 고리 모양으로 이어져 다음 노드에 직접 보내고, 중앙 클라이언트를 거치지 않습니다.
+
+| 노드 4대 | 노드당 층 | 토큰당 전송 | 가중치+KV, 4096토큰 | 8192토큰 |
+|---|---|---|---|---|
+| `--replication 1` (루프 배치) | 6 | 16 | 1.32 GiB | 2.07 GiB |
+| `--replication 2` | 12 | 8 | 1.90 GiB | 2.65 GiB |
+| `--replication 4` (펼친 배치) | 24 (전체) | 4 | 3.05 GiB | 3.80 GiB |
+| 노드 1대 | 24 | 0 | 5.68 GiB | 8.68 GiB |
+
+BF16 계산값입니다. 여러 노드일 때 0번 노드는 임베딩과 출력층 0.38 GiB가 더 필요하고, 1대 행에는 이미 포함했습니다. PyTorch와 CUDA가 쓰는 메모리는 들어 있지 않습니다. 모델 설정의 최대 길이는 65536토큰입니다.
+
+## 보드에서 실행
+
+필요한 것: PyTorch, numpy, safetensors, 그리고 [Ouro-1.4B](https://huggingface.co/ByteDance/Ouro-1.4B)의 `config.json`과 `model.safetensors`. transformers는 필요 없습니다.
+
+네 보드에서 `--node`만 0~3으로 바꿔 같은 명령을 실행합니다. 순서는 상관없습니다.
+
+```bash
+python looped/run_node.py --node 0 --hosts IP0:7000,IP1:7000,IP2:7000,IP3:7000 \
+  --model-dir ~/ouro-1.4b --replication 1 --max-ctx 4096 \
+  --prompt-len 4000 --gen 64 --rtt-ms 0,2,10,50 --repeats 3 --out results.jsonl
+```
+
+- 측정 관련 옵션(`--prompt-len` 이하)은 0번 노드의 값만 쓰입니다.
+- 1대 기준값은 `--hosts IP0:7000 --replication 4`로 잽니다.
+- 가중치 없이 먼저 시험하려면 `--random-weights`를 붙입니다(`config.json`만 필요).
+- 포트에는 인증이 없으니 실험실 내부망에서만 쓰세요.
+
+## 네트워크 지연
+
+`--rtt-ms`와 `--mbps`는 보내기 전에 기다려서 지연과 대역폭을 흉내 냅니다(편도 = 왕복/2). 요청 하나만 처리해 전송 중인 메시지가 늘 하나이므로 링크 지연과 같은 효과이고, `tc netem`과 달리 보드의 다른 통신에 영향을 주지 않습니다. 논문에는 이 방식을 밝히고, 가능하면 `tc netem`으로 한 지점을 대조하세요.
+
+## 한 컴퓨터에서 시험
+
+```bash
+python looped/run_local.py --nodes 4 --replication 1 --model-dir DIR --random-weights --max-ctx 1024 --device cpu
+python looped/check_reference.py DIR   # 공개된 Ouro 코드와 출력 비교 (transformers 4.55 필요)
+```
+
+항상 4번 반복하며 조기 종료는 쓰지 않습니다. 아직 Jetson과 실제 가중치로는 실행하지 않았습니다.

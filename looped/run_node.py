@@ -1,0 +1,174 @@
+"""Run one node of the ring. Node 0 also drives the benchmark. See looped/README.md."""
+import argparse
+import json
+import os
+import resource
+import statistics
+import sys
+import time
+
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from model import Config, NodeModel, Placement, Weights
+from ring import DATA, HELLO, REPORT, STOP, Ring, pack, pack_json, unpack
+
+
+def parse():
+    p = argparse.ArgumentParser()
+    p.add_argument("--model-dir", required=True, help="folder with config.json and model.safetensors")
+    p.add_argument("--random-weights", action="store_true", help="need only config.json")
+    p.add_argument("--node", type=int, required=True)
+    p.add_argument("--hosts", required=True, help="host:port of every node, in order, comma separated")
+    p.add_argument("--replication", type=int, required=True, help="1 = looped, 4 = fully unrolled")
+    p.add_argument("--max-ctx", type=int, required=True, help="KV cache size in tokens")
+    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    p.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float16", "float32"])
+    p.add_argument("--threads", type=int, default=0)
+    # Node 0 only
+    p.add_argument("--prompt-len", type=int, default=128)
+    p.add_argument("--prompt-ids", help="JSON list of token ids; replaces the random prompt")
+    p.add_argument("--gen", type=int, default=32)
+    p.add_argument("--prefill-chunk", type=int, default=256)
+    p.add_argument("--rtt-ms", default="0", help="comma-separated emulated round-trip times")
+    p.add_argument("--mbps", type=float, default=0, help="emulated link rate, 0 = no limit")
+    p.add_argument("--repeats", type=int, default=3)
+    p.add_argument("--out", help="JSON lines file to append results to")
+    p.add_argument("--save-logits", help="save the logits of the first run (testing)")
+    return p.parse_args()
+
+
+def timed_visit(model, visit, x, pos):
+    start = time.perf_counter()
+    y = model.run_visit(visit, x, pos)
+    if model.device.type == "cuda":
+        torch.cuda.synchronize()
+    return y, time.perf_counter() - start
+
+
+def report(model):
+    r = {"node": model.node, **model.memory(), "max_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024}
+    if model.device.type == "cuda":
+        r["cuda_peak_bytes"] = torch.cuda.max_memory_allocated()
+        r["cuda_reserved_bytes"] = torch.cuda.max_memory_reserved()
+    return r
+
+
+def serve(ring, model, settings):
+    """Node 1..N-1: run each incoming visit and pass the result on."""
+    while True:
+        kind, visit, pos, tokens, delay, rate, compute, buf = ring.recv()
+        if kind == DATA:
+            y, t = timed_visit(model, visit, unpack(buf, tokens, model.dtype, model.device), pos)
+            ring.send(DATA, visit + 1, pos, tokens, delay, rate, compute + t, pack(y))
+        elif kind == HELLO:
+            if json.loads(buf) != settings:
+                raise SystemExit(f"settings differ from node 0: {json.loads(buf)} != {settings}")
+            ring.send(HELLO, payload=bytes(buf))
+        elif kind == REPORT:
+            ring.send(REPORT, payload=pack_json(json.loads(buf) + [report(model)]))
+        else:
+            ring.send(STOP)
+            return
+
+
+class Driver:
+    def __init__(self, ring, model):
+        self.ring, self.model, self.place = ring, model, model.placement
+        self.messages = 0
+
+    @torch.inference_mode()
+    def step(self, ids, pos, delay, rate):
+        """One pass of all loops over ids; returns last-token logits and compute seconds of all nodes."""
+        x = self.model.embed[torch.tensor(ids, device=self.model.device)][None]
+        compute, visit = 0.0, 0
+        while visit < self.place.visits:
+            x, t = timed_visit(self.model, visit, x, pos)
+            compute, visit = compute + t, visit + 1
+            if self.ring is None:
+                continue
+            self.ring.send(DATA, visit, pos, len(ids), delay, rate, compute, pack(x))
+            _, visit, _, tokens, _, _, compute, buf = self.ring.recv()
+            self.messages += self.place.nodes
+            x = unpack(buf, tokens, self.model.dtype, self.model.device)
+        start = time.perf_counter()
+        logits = (x[0, -1] @ self.model.head.T).float().cpu()
+        return logits, compute + time.perf_counter() - start
+
+    def generate(self, prompt, gen, chunk, delay, rate):
+        start = time.perf_counter()
+        for pos in range(0, len(prompt), chunk):
+            logits, _ = self.step(prompt[pos:pos + chunk], pos, delay, rate)
+        prefill = time.perf_counter() - start
+        tokens, step_s, compute_s, all_logits = [int(logits.argmax())], [], [], [logits]
+        self.messages = 0
+        for i in range(gen):
+            start = time.perf_counter()
+            logits, compute = self.step(tokens[-1:], len(prompt) + i, delay, rate)
+            step_s.append(time.perf_counter() - start)
+            compute_s.append(compute)
+            tokens.append(int(logits.argmax()))
+            all_logits.append(logits)
+        return dict(prefill_s=prefill, token_ms=1e3 * statistics.mean(step_s), token_ms_p50=1e3 * statistics.median(step_s),
+                    compute_ms=1e3 * statistics.mean(compute_s), messages_per_token=self.messages / gen,
+                    tokens=tokens), torch.stack(all_logits)
+
+
+def main():
+    a = parse()
+    if a.threads:
+        torch.set_num_threads(a.threads)
+    cfg = Config.load(a.model_dir)
+    hosts = [h.rsplit(":", 1) for h in a.hosts.split(",")]
+    n = len(hosts)
+    if a.max_ctx > cfg.max_position_embeddings:
+        raise SystemExit(f"--max-ctx exceeds the model limit of {cfg.max_position_embeddings}")
+    place = Placement(cfg, n, a.replication)
+    dtype, device = getattr(torch, a.dtype), torch.device(a.device)
+    model = NodeModel(cfg, place, a.node, Weights(cfg, a.model_dir, a.random_weights, device, dtype), a.max_ctx)
+    settings = dict(nodes=n, replication=a.replication, max_ctx=a.max_ctx, dtype=a.dtype, random=a.random_weights,
+                    layers=cfg.num_hidden_layers, loops=cfg.total_ut_steps, hidden=cfg.hidden_size)
+    print(f"node {a.node} ready: {model.memory()}", file=sys.stderr, flush=True)
+    ring = None
+    if n > 1:
+        nxt = hosts[(a.node + 1) % n]
+        ring = Ring(int(hosts[a.node][1]), nxt[0], int(nxt[1]))
+    if a.node:
+        return serve(ring, model, settings)
+
+    if ring:
+        ring.send(HELLO, payload=pack_json(settings))
+        ring.recv()
+    if a.prompt_ids:
+        with open(a.prompt_ids) as f:
+            prompt = json.load(f)
+    else:
+        prompt = torch.randint(0, cfg.vocab_size, (a.prompt_len,), generator=torch.Generator().manual_seed(0)).tolist()
+    if len(prompt) + a.gen > a.max_ctx:
+        raise SystemExit("prompt + generated tokens exceed --max-ctx")
+    drv, rate = Driver(ring, model), a.mbps * 1e6 / 8
+    drv.generate(prompt[:16], 2, a.prefill_chunk, 0.0, 0.0)  # warm-up; its KV entries are overwritten
+    rows = []
+    for rtt in (float(v) for v in a.rtt_ms.split(",")):
+        for rep in range(a.repeats):
+            res, logits = drv.generate(prompt, a.gen, a.prefill_chunk, rtt / 2e3, rate)
+            if a.save_logits and not rows:
+                torch.save({"prompt": prompt, "logits": logits, "tokens": res["tokens"]}, a.save_logits)
+            rows.append({**settings, "rtt_ms": rtt, "mbps": a.mbps, "repeat": rep, "prompt_len": len(prompt), "gen": a.gen, **res})
+            print({k: round(v, 2) if isinstance(v, float) else v for k, v in rows[-1].items() if k not in ("tokens", "hidden", "layers", "loops")}, flush=True)
+    nodes = [report(model)]
+    if ring:
+        ring.send(REPORT, payload=pack_json(nodes))
+        nodes = json.loads(ring.recv()[-1])
+        ring.send(STOP)
+        ring.recv()
+    for r in nodes:
+        print(r, flush=True)
+    if a.out:
+        with open(a.out, "a") as f:
+            for row in rows:
+                f.write(json.dumps({**row, "node_memory": nodes}) + "\n")
+
+
+if __name__ == "__main__":
+    main()
