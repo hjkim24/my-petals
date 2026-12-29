@@ -253,6 +253,21 @@ def _to_cache(past):
     return past
 
 
+def _causal_mask(layer_past, x: torch.Tensor) -> Optional[torch.Tensor]:
+    """
+    Additive causal mask [1, 1, q_len, past_len + q_len].
+
+    OptimizedLlamaDecoderLayer applies only the mask it is given, so any chunk longer
+    than one token (prefill, batched replay) needs an explicit causal mask.
+    """
+    q_len = x.shape[1]
+    if q_len == 1:
+        return None
+    past_len = layer_past[0].shape[-2] if layer_past is not None else 0
+    mask = torch.full((q_len, past_len + q_len), torch.finfo(x.dtype).min, dtype=x.dtype, device=x.device)
+    return torch.triu(mask, diagonal=past_len + 1)[None, None]
+
+
 def _from_cache(present):
     """Convert Cache to legacy tuple if needed."""
     if Cache is not None and isinstance(present, Cache):
@@ -311,6 +326,7 @@ class Stage0(nn.Module):
         cache_obj = None
         tuple_cache = []
 
+        causal_mask = _causal_mask(past_key_values[0] if past_key_values else None, x) if len(self.layers) else None
         for i, layer in enumerate(self.layers):
             layer_past = None if past_key_values is None else past_key_values[i]
             layer_pos = position_ids if position_ids is not None else default_position_ids(
@@ -320,7 +336,7 @@ class Stage0(nn.Module):
             # OptimizedLlamaDecoderLayer (including quantized ones) properly returns KV cache
             out = layer(
                 x,
-                attention_mask=None,
+                attention_mask=causal_mask,
                 position_ids=layer_pos,
                 past_key_value=_to_cache(layer_past),
                 use_cache=use_cache,
@@ -414,6 +430,7 @@ class StageSegment(nn.Module):
         x = hidden_states
         tuple_cache = []
 
+        causal_mask = _causal_mask(past_key_values[0] if past_key_values else None, x) if len(self.layers) else None
         for i, layer in enumerate(self.layers):
             layer_past = None if past_key_values is None else past_key_values[i]
             layer_pos = position_ids if position_ids is not None else default_position_ids(
@@ -423,7 +440,7 @@ class StageSegment(nn.Module):
             # OptimizedLlamaDecoderLayer (including quantized ones) properly returns KV cache
             out = layer(
                 x,
-                attention_mask=None,
+                attention_mask=causal_mask,
                 position_ids=layer_pos,
                 past_key_value=_to_cache(layer_past),
                 use_cache=use_cache,
@@ -517,6 +534,7 @@ class StageLast(nn.Module):
         x = hidden_states
         tuple_cache = []
 
+        causal_mask = _causal_mask(past_key_values[0] if past_key_values else None, x) if len(self.layers) else None
         for i, layer in enumerate(self.layers):
             layer_past = None if past_key_values is None else past_key_values[i]
             layer_pos = position_ids if position_ids is not None else default_position_ids(
@@ -526,7 +544,7 @@ class StageLast(nn.Module):
             # OptimizedLlamaDecoderLayer (including quantized ones) properly returns KV cache
             out = layer(
                 x,
-                attention_mask=None,
+                attention_mask=causal_mask,
                 position_ids=layer_pos,
                 past_key_value=_to_cache(layer_past),
                 use_cache=use_cache,

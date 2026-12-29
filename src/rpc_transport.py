@@ -22,7 +22,7 @@ except ImportError:
 from hivemind.proto import runtime_pb2
 from hivemind.utils.asyncio import aiter_with_timeout, iter_as_aiter
 from hivemind.utils.logging import get_logger
-from hivemind.utils.streaming import split_for_streaming
+from hivemind.utils.streaming import combine_from_streaming, split_for_streaming
 
 logger = get_logger(__name__)
 
@@ -77,6 +77,15 @@ class RpcTransport:
         self.client_cache: Dict[str, Dict[str, List[torch.Tensor]]] = {}  # {stage_key: {session_id: [past_inputs]}}
         self.failed_stages: Set[str] = set()  # 실패한 stage 추적
         self.failed_peers: Dict[str, Set[str]] = {}  # {stage_key: {failed_peer_id, ...}} - 실패한 서버 추적
+
+        # 복구 방식: "batch"는 과거 입력을 이어붙여 한 번에(또는 replay_chunk 토큰씩) 재전송,
+        # "sequential"은 과거 스텝마다 RPC를 한 번씩 보낸다.
+        self.replay_mode: str = "batch"
+        self.replay_chunk: int = 0  # 0이면 분할하지 않음
+        self.last_recovery: Optional[Dict[str, float]] = None  # 마지막 복구의 구간별 소요 시간
+        # 실험용 네트워크 에뮬레이션: RPC마다 emu_rtt(초) + 전송 바이트 / emu_bw(byte/s) 만큼 대기
+        self.emu_rtt: float = 0.0
+        self.emu_bw: float = 0.0
 
         initial_peers_list = self._format_initial_peers(dht_initial_peers)
 
@@ -169,7 +178,9 @@ class RpcTransport:
             # hivemind 버전에 따라 return_metadata 지원 여부가 다름
             # 먼저 return_metadata 없이 시도
             try:
-                res = self.dht.get(stage_key)
+                # latest=True: 로컬 캐시 대신 네트워크를 조회한다. 캐시만 보면 클라이언트가
+                # 처음 조회한 뒤에 등록된 예비 서버를 찾지 못한다.
+                res = self.dht.get(stage_key, latest=True)
             except TypeError:
                 # return_metadata가 필수인 경우를 대비해 다시 시도
                 try:
@@ -409,7 +420,7 @@ class RpcTransport:
             for part in split_for_streaming(tensor, DEFAULT_MAX_MSG_SIZE)
         )
 
-        outputs = self.p2p.iterate_protobuf_handler(
+        outputs = await self.p2p.iterate_protobuf_handler(
             peer_id,
             "StageConnectionHandler.rpc_forward_stream",
             iter_as_aiter(parts),
@@ -430,7 +441,7 @@ class RpcTransport:
         if expect_hidden:
             if not tensors:
                 raise ValueError(f"{stage_key} stream returned no tensors")
-            return deserialize_torch_tensor(tensors[0])
+            return deserialize_torch_tensor(combine_from_streaming(tensors))
         else:
             if token_id is None:
                 if tensors:
@@ -511,6 +522,7 @@ class RpcTransport:
                 
                 # 새 서버 찾기 (실패한 서버 제외)
                 try:
+                    t_recovery = time.perf_counter()
                     exclude_peers = self.failed_peers.get(stage_key, set())
                     logger.info(
                         f"{stage_key}: Attempting recovery - "
@@ -565,7 +577,13 @@ class RpcTransport:
                         past_count = len(self.client_cache[stage_key][session_id])
                         logger.info(f"Replaying {past_count} past inputs to {stage_key} for session {session_id[:8]}")
                         try:
+                            t_replay = time.perf_counter()
                             await self._replay_past_inputs(stage_key, session_id, metadata)
+                            self.last_recovery = {
+                                "discover_s": t_replay - t_recovery,
+                                "replay_s": time.perf_counter() - t_replay,
+                                "past_inputs": past_count,
+                            }
                             logger.info(f"Replay completed successfully for {stage_key} (session {session_id[:8]})")
                         except Exception as replay_e:
                             logger.error(f"Replay failed for {stage_key} (session {session_id[:8]}): {replay_e}")
@@ -591,6 +609,20 @@ class RpcTransport:
                     else:
                         raise RuntimeError(f"Failed to recover {stage_key}: {recovery_e}") from recovery_e
 
+    def _replay_plan(self, past_inputs: List[torch.Tensor]) -> List[torch.Tensor]:
+        """과거 입력을 실제로 재전송할 단위로 묶는다."""
+        if self.replay_mode == "sequential":
+            return list(past_inputs)
+        merged = torch.cat(past_inputs, dim=1)
+        if self.replay_chunk > 0:
+            return list(merged.split(self.replay_chunk, dim=1))
+        return [merged]
+
+    async def _emulate_network(self, num_bytes: int):
+        delay = self.emu_rtt + (num_bytes / self.emu_bw if self.emu_bw > 0 else 0.0)
+        if delay > 0:
+            await asyncio.sleep(delay)
+
     async def _replay_past_inputs(
         self,
         stage_key: str,
@@ -607,7 +639,7 @@ class RpcTransport:
             logger.warning(f"No past inputs to replay for {stage_key} (session {session_id[:8]})")
             return
         
-        past_inputs = self.client_cache[stage_key][session_id]
+        past_inputs = self._replay_plan(self.client_cache[stage_key][session_id])
         logger.info(f"Replaying {len(past_inputs)} inputs to {stage_key} for session {session_id[:8]}")
         
         base_metadata_dict = MSGPackSerializer.loads(base_metadata)
@@ -633,6 +665,7 @@ class RpcTransport:
             replay_metadata_dict["cur_len"] = cumulative_len
             replay_metadata_dict["session_id"] = session_id
             replay_metadata_dict["is_replay"] = True  # replay 플래그
+            replay_metadata_dict["ack_only"] = self.replay_mode != "sequential"
             
             replay_metadata = MSGPackSerializer.dumps(replay_metadata_dict)
             serialized = serialize_torch_tensor(past_input)
@@ -652,13 +685,14 @@ class RpcTransport:
             # 재전송 (응답은 무시, KV 캐시 복구만 목적)
             try:
                 forward_fn = self._call_stage_stream if size > MAX_UNARY_PAYLOAD_SIZE // 2 else self._call_stage_unary
-                await forward_fn(
+                reply = await forward_fn(
                     stage_key,
                     [serialized],
                     replay_metadata,
                     self.timeout,
                     expect_hidden=True
                 )
+                await self._emulate_network(size + reply.element_size() * reply.nelement())
                 logger.debug(f"Replay step {idx+1}/{len(past_inputs)} completed for {stage_key} (session {session_id[:8]})")
             except Exception as e:
                 logger.error(f"Replay step {idx+1}/{len(past_inputs)} failed for {stage_key} (session {session_id[:8]}): {e}")
@@ -697,7 +731,7 @@ class RpcTransport:
                     self.client_cache[stage_key] = {}
                 if session_id not in self.client_cache[stage_key]:
                     self.client_cache[stage_key][session_id] = []
-                self.client_cache[stage_key][session_id].append(cur.clone().cpu())  # 과거 입력 저장
+                sent = cur.clone().cpu()
                 
                 stage_start = time.perf_counter()
                 serialized = serialize_torch_tensor(cur) # 1. Serialize Tensor
@@ -713,6 +747,9 @@ class RpcTransport:
                     is_replay=False,
                     session_id=session_id,
                 )
+                # 성공한 입력만 기록한다. 호출 전에 기록하면 복구 시 현재 입력이
+                # replay와 재시도로 두 번 적용되어 KV 캐시에 중복 위치가 생긴다.
+                self.client_cache[stage_key][session_id].append(sent)
                 # 통과한 스테이지 및 해당 스테이지의 maddrs 로그
                 info = self.remote_info.get(stage_key, {})
                 maddrs = info.get("maddrs") or []
@@ -763,7 +800,7 @@ class RpcTransport:
                     self.client_cache[stage_key] = {}
                 if session_id not in self.client_cache[stage_key]:
                     self.client_cache[stage_key][session_id] = []
-                self.client_cache[stage_key][session_id].append(cur.clone().cpu())  # 과거 입력 저장
+                sent = cur.clone().cpu()
                 
                 stage_start = time.perf_counter()
                 serialized = serialize_torch_tensor(cur)
@@ -779,6 +816,9 @@ class RpcTransport:
                     is_replay=False,
                     session_id=session_id,
                 )
+                # 성공한 입력만 기록한다. 호출 전에 기록하면 복구 시 현재 입력이
+                # replay와 재시도로 두 번 적용되어 KV 캐시에 중복 위치가 생긴다.
+                self.client_cache[stage_key][session_id].append(sent)
                 # 통과한 스테이지 및 해당 스테이지의 maddrs 로그
                 info = self.remote_info.get(stage_key, {})
                 maddrs = info.get("maddrs") or []

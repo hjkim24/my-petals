@@ -34,8 +34,10 @@ except AttributeError:
             else:
                 yield
 from hivemind.moe.server.connection_handler import ConnectionHandler
+from hivemind.p2p.p2p_daemon_bindings.control import DEFAULT_MAX_MSG_SIZE
 from hivemind.proto import runtime_pb2
 from hivemind.utils.logging import get_logger
+from hivemind.utils.streaming import split_for_streaming
 
 logger = get_logger(__name__)
 
@@ -150,15 +152,14 @@ class StageConnectionHandler(ConnectionHandler):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Create attention mask and position ids for prefill/decode."""
         if is_prefill:
-            attn_mask = None  # causal mask internal to GPT-style blocks
+            attn_mask = None  # causal mask는 stage 모듈(_causal_mask)에서 생성
             # Prefill: 전체 시퀀스의 position IDs [0, 1, 2, ..., seq_len-1]
             pos_ids = torch.arange(seq_len, device=self.device, dtype=torch.long).unsqueeze(0)
         else:
             attn_mask = None
-            # Decode: 새 토큰의 position ID는 past_len부터 시작
-            # hidden_states.shape[1]은 항상 1 (decode 단계에서는 1개 토큰씩 처리)
-            new_token_pos = past_len
-            pos_ids = torch.tensor([[new_token_pos]], device=self.device, dtype=torch.long)
+            # Decode: position ID는 past_len부터 시작 (일괄 replay의 청크는 여러 토큰을 가질 수 있음)
+            q_len = hidden_states.shape[1]
+            pos_ids = torch.arange(past_len, past_len + q_len, device=self.device, dtype=torch.long).unsqueeze(0)
         return attn_mask, pos_ids
 
     def _run_forward(
@@ -316,6 +317,11 @@ class StageConnectionHandler(ConnectionHandler):
                 f"(use_cache=True but new_past is None)"
             )
         self._kv_cache[session_id] = new_past
+
+        # 일괄 replay는 KV 캐시 복원만 필요하므로 출력 텐서를 돌려보내지 않는다.
+        if is_replay and metadata.get("ack_only", False):
+            ack = serialize_torch_tensor(torch.zeros(1, dtype=torch.long))
+            return runtime_pb2.ExpertResponse(tensors=[ack], metadata=MSGPackSerializer.dumps({"session_id": session_id}))
 
         if self.final_stage:
             logits = outputs
@@ -502,14 +508,15 @@ class StageConnectionHandler(ConnectionHandler):
 
                 async def tensor_iter():
                     for tensor in tensor_parts:
-                        yield tensor
+                        yield [tensor]  # deserialize_tensor_stream은 메시지별 텐서 리스트를 받는다
 
                 tensors = await deserialize_tensor_stream(tensor_iter())
                 if not tensors:
                     raise ValueError("Failed to deserialize tensors from stream")
 
                 response = self._run_forward(tensors[0], metadata)
-                yield response
+                for part in split_for_streaming(response.tensors[0], DEFAULT_MAX_MSG_SIZE):
+                    yield runtime_pb2.ExpertResponse(tensors=[part], metadata=response.metadata)
 
             except Exception as e:
                 logger.error(f"Error in rpc_forward_stream: {e}", exc_info=True)

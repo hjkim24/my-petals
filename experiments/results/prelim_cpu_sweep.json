@@ -1,0 +1,482 @@
+[
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 0,
+  "s": 1.5953
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 1,
+  "s": 1.5248
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 2,
+  "s": 1.5253
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 0,
+  "s": 0.3323
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 1,
+  "s": 0.3241
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 2,
+  "s": 0.3234
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 0,
+  "s": 3.2454
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 1,
+  "s": 3.219
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 2,
+  "s": 3.2453
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 0,
+  "s": 0.3774
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 1,
+  "s": 0.3723
+ },
+ {
+  "N": 32,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 2,
+  "s": 0.3655
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 0,
+  "s": 2.8049
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 1,
+  "s": 2.8094
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 2,
+  "s": 2.8221
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 0,
+  "s": 0.3934
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 1,
+  "s": 0.384
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 2,
+  "s": 0.385
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 0,
+  "s": 6.2676
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 1,
+  "s": 6.1589
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 2,
+  "s": 6.5043
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 0,
+  "s": 0.4409
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 1,
+  "s": 0.4388
+ },
+ {
+  "N": 64,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 2,
+  "s": 0.44
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 0,
+  "s": 6.0273
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 1,
+  "s": 5.4501
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 2,
+  "s": 5.3999
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 0,
+  "s": 0.5866
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 1,
+  "s": 0.5268
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 2,
+  "s": 0.5457
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 0,
+  "s": 12.033
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 1,
+  "s": 12.1485
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 2,
+  "s": 12.2665
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 0,
+  "s": 0.5854
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 1,
+  "s": 0.5904
+ },
+ {
+  "N": 128,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 2,
+  "s": 0.5781
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 0,
+  "s": 10.5741
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 1,
+  "s": 10.5542
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 2,
+  "s": 10.6535
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 0,
+  "s": 0.8876
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 1,
+  "s": 0.8633
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 0.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 2,
+  "s": 0.8692
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 0,
+  "s": 24.7758
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 1,
+  "s": 24.4857
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "sequential",
+  "chunk": 0,
+  "rep": 2,
+  "s": 24.7939
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 0,
+  "s": 0.9065
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 1,
+  "s": 0.9211
+ },
+ {
+  "N": 256,
+  "P": 128,
+  "rtt_ms": 50.0,
+  "bw": 0,
+  "mode": "batch",
+  "chunk": 0,
+  "rep": 2,
+  "s": 0.9278
+ }
+]
