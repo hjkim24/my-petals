@@ -5,7 +5,7 @@ interf: 예비 stage2 서버가 다른 세션을 디코딩하는 중에 복구�
 sweep : 예비 stage2 서버에 과거 입력을 재전송하여 복구 시간을 측정 (restart = 토큰만 갖고 모든 stage를 처음부터 다시 계산)
         RTT와 대역폭은 net_proxy.py를 거치게 하여 조절한다.
 """
-import argparse, json, os, re, signal, subprocess, sys, time, uuid
+import argparse, json, os, re, signal, subprocess, sys, tempfile, time, uuid
 
 ap = argparse.ArgumentParser()
 ap.add_argument("mode", choices=["e2e", "sweep", "interf"])
@@ -40,7 +40,14 @@ import torch
 from src.llama_partition import load_stage_model, Stage0
 from src.rpc_transport import RpcTransport
 
-LOGD = f"/tmp/rb_{os.getpid()}"; os.makedirs(LOGD)
+LOGD = tempfile.mkdtemp(prefix="rb_")  # 위치는 TMPDIR로 바꿀 수 있음
+if torch.cuda.is_available(): torch.cuda.set_per_process_memory_fraction(0.5)  # Jetson은 CPU와 메모리를 공유하므로 상한을 둔다
+
+def check_memory(min_mb=1000):
+    """가용 메모리가 부족하면 보드가 멈추기 전에 측정을 중단한다."""
+    mb = int(re.search(r"MemAvailable:\s+(\d+)", open("/proc/meminfo").read()).group(1)) // 1024
+    if mb < min_mb: raise RuntimeError(f"가용 메모리 {mb} MiB < {min_mb} MiB, 측정 중단")
+    return mb
 procs = {}
 
 def spawn(name, stage, i, peers=""):
@@ -114,7 +121,7 @@ try:
                     while len(alive() - dead) < 2:  # 예비 서버가 준비될 때까지 대기
                         if time.time() - t > 300: raise RuntimeError("stage2 서버가 2대가 되지 않음")
                         time.sleep(1)
-                    n = at + a.new_tokens; tx.last_recovery = None
+                    check_memory(); n = at + a.new_tokens; tx.last_recovery = None
                     _, ref, _ = generate(ids, n)
                     def fail(i):  # 현재 사용 중인 stage2 서버를 강제 종료
                         if i == at:
@@ -192,11 +199,12 @@ try:
                     for m in modes:
                         for r in range(-1, a.repeat):  # r=-1은 워밍업이며 기록하지 않음
                             if r < 0 and m == "sequential": continue
-                            sid = str(uuid.uuid4())
+                            sid = str(uuid.uuid4()); mem = check_memory()
                             if m == "restart":
                                 ids = torch.randint(3, V, (1, P + N), generator=g).to(dev)
                                 t = time.perf_counter()
-                                h, _ = s0(ids, torch.arange(P + N, device=dev)[None], None, None)
+                                with torch.inference_mode():
+                                    h, _ = s0(ids, torch.arange(P + N, device=dev)[None], None, None)
                                 tx.send_prefill(P + N, h, sid, P + N + 1); tx.recv_token(); el = time.perf_counter() - t
                             else:
                                 tx.client_cache.setdefault(key, {})[sid] = [torch.randn(1, P, D, dtype=dt)] + [torch.randn(1, 1, D, dtype=dt) for _ in range(N)]
@@ -204,7 +212,7 @@ try:
                                 md = MSGPackSerializer.dumps({"session_id": sid, "temperature": 0.0})
                                 t = time.perf_counter(); tx._run_async(tx._replay_past_inputs(key, sid, md)); el = time.perf_counter() - t
                             tx.client_cache.clear()
-                            if r >= 0: res.append(dict(N=N, P=P, rtt_ms=rtt, bw=bw, mode=m, rep=r, s=round(el, 4)))
+                            if r >= 0: res.append(dict(N=N, P=P, rtt_ms=rtt, bw=bw, mode=m, rep=r, s=round(el, 4), mem_mb=mem))
                         print(res[-1], flush=True)
                         if a.out: json.dump(res, open(a.out, "w"), indent=1)
             kill("proxy")
