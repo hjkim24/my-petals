@@ -43,12 +43,12 @@ torch.set_num_threads(1)
 
 
 def check(case):
-    n, r = case
+    n, r, blocked = case
     out = os.path.join(work, f"{n}_{r}.pt")
     # Two repeats at two delays: decoding again from the same prompt cache must not change anything.
     run = subprocess.run([sys.executable, os.path.join(here, "run_local.py"), "--nodes", str(n), "--replication", str(r), "--model-dir", work,
                           "--max-ctx", "64", "--dtype", "float32", "--device", "cpu", "--threads", "1", "--prompt-len", "40", "--prefill-chunk", "16",
-                          "--gen", "8", "--repeats", "2", "--rtt-ms", "0,1", "--save-logits", out, "--out", out + "l"], capture_output=True, text=True)
+                          "--gen", "8", "--repeats", "2", "--rtt-ms", "0,1", "--no-inbound", blocked, "--save-logits", out, "--out", out + "l"], capture_output=True, text=True)
     if run.returncode:
         return False, f"nodes={n} replication={r}: run failed\n{run.stderr[-2000:]}"
     got = torch.load(out)
@@ -67,7 +67,7 @@ def check(case):
 
 failed = False
 with ThreadPoolExecutor(3) as pool:
-    for ok, line in pool.map(check, [(6, 1), (6, 2), (6, 4), (4, 1), (1, 4)]):
+    for ok, line in pool.map(check, [(6, 1, ""), (6, 2, "5"), (6, 4, "0,3"), (2, 1, "1"), (1, 4, "")]):
         failed |= not ok
         print(line, flush=True)
 sys.exit(failed)

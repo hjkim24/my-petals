@@ -10,27 +10,62 @@ HEADER = struct.Struct("<BIIIdddQ")  # kind, visit, pos, tokens, delay_s, bytes_
 DATA, REPORT, STOP, HELLO = range(4)
 
 
+MAGIC = b"looped-ring"
+LINK = struct.Struct(f"<{len(MAGIC)}sII")  # magic, sending node, receiving node
+
+
 class Ring:
-    def __init__(self, listen_port, next_host, next_port, timeout=300):
-        server = socket.socket()
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("0.0.0.0", listen_port))
-        server.listen(1)
-        server.settimeout(timeout)
+    """Node k sends to node k+1. Normally k opens that connection; if a firewall keeps k+1 from accepting
+    any, k+1 opens it instead, and data still flows from k to k+1."""
+
+    def __init__(self, node, hosts, no_inbound=(), timeout=300):
+        n = len(hosts)
+        nxt, prev = (node + 1) % n, (node - 1) % n
+        if nxt in no_inbound and node in no_inbound or prev in no_inbound and node in no_inbound:
+            raise ValueError("two neighbouring nodes cannot both refuse incoming connections")
         deadline = time.time() + timeout
-        while True:
+        wanted, dial, links = set(), [], {}
+        for link, peer in (((node, nxt), nxt), ((prev, node), prev)):
+            opener = link[1] if link[1] in no_inbound else link[0]
+            if opener == node:
+                dial.append((link, peer))
+            else:
+                wanted.add(link)
+        server = None
+        if wanted:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("0.0.0.0", int(hosts[node][1])))
+            server.listen(4)
+        for link, peer in dial:
+            while True:
+                try:
+                    sock = socket.create_connection((hosts[peer][0], int(hosts[peer][1])), timeout=5)
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(0.5)
+            sock.sendall(LINK.pack(MAGIC, *link))
+            links[link] = sock
+        while wanted:
+            server.settimeout(max(0.1, deadline - time.time()))
+            sock, _ = server.accept()
+            sock.settimeout(5)
             try:
-                self.out = socket.create_connection((next_host, next_port), timeout=5)
-                break
-            except OSError:
-                if time.time() > deadline:
-                    raise
-                time.sleep(0.5)
-        self.out.settimeout(None)
-        self.inp, _ = server.accept()
-        self.inp.settimeout(None)
-        server.close()
+                magic, *link = LINK.unpack(self._read(sock, LINK.size))
+            except (OSError, struct.error):
+                magic, link = b"", ()
+            if magic != MAGIC or tuple(link) not in wanted:
+                sock.close()
+                continue
+            wanted.remove(tuple(link))
+            links[tuple(link)] = sock
+        if server:
+            server.close()
+        self.out, self.inp = links[node, nxt], links[prev, node]
         for s in (self.inp, self.out):
+            s.settimeout(None)
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def send(self, kind, visit=0, pos=0, tokens=0, delay=0.0, rate=0.0, compute=0.0, payload=b""):
@@ -44,19 +79,20 @@ class Ring:
                 pass
         self.out.sendall(HEADER.pack(kind, visit, pos, tokens, delay, rate, compute, len(payload)) + payload)
 
-    def _read(self, n):
+    @staticmethod
+    def _read(sock, n):
         buf = bytearray(n)
         view, got = memoryview(buf), 0
         while got < n:
-            k = self.inp.recv_into(view[got:])
+            k = sock.recv_into(view[got:])
             if k == 0:
                 raise ConnectionError("previous node closed the connection")
             got += k
         return buf
 
     def recv(self):
-        *head, size = HEADER.unpack(self._read(HEADER.size))
-        return (*head, self._read(size))
+        *head, size = HEADER.unpack(self._read(self.inp, HEADER.size))
+        return (*head, self._read(self.inp, size))
 
 
 def pack(x):

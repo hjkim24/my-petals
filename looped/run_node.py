@@ -22,6 +22,7 @@ def parse():
     p.add_argument("--random-weights", action="store_true", help="need only config.json")
     p.add_argument("--node", type=int, required=True)
     p.add_argument("--hosts", required=True, help="host:port of every node, in order, comma separated")
+    p.add_argument("--no-inbound", default="", help="nodes behind a firewall that refuses incoming connections, e.g. 5; same value on every node")
     p.add_argument("--replication", type=int, required=True, help="1 = looped, 4 = fully unrolled")
     p.add_argument("--max-ctx", type=int, required=True, help="KV cache size in tokens")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -151,8 +152,7 @@ def main():
     print(f"node {a.node} ready: {model.memory()}", file=sys.stderr, flush=True)
     ring = None
     if n > 1:
-        nxt = hosts[(a.node + 1) % n]
-        ring = Ring(int(hosts[a.node][1]), nxt[0], int(nxt[1]))
+        ring = Ring(a.node, hosts, {int(k) for k in a.no_inbound.split(",") if k})
     if a.node:
         return serve(ring, model, settings, meters)
 

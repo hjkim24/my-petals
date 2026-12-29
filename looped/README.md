@@ -23,6 +23,7 @@ python looped/run_node.py --node 0 --hosts IP0:7000,IP1:7000,IP2:7000,IP3:7000,I
   --prompt-ids looped/prompt_gpl3.json --prompt-len 4000 --prefill-each --gen 64 --rtt-ms 0,2,10,50 --repeats 3 --out results.jsonl
 ```
 
+- 방화벽 때문에 들어오는 연결을 받지 못하는 보드(on-6)가 있으면 모든 노드에 `--no-inbound 번호`를 똑같이 붙입니다. 그 노드가 양쪽 연결을 먼저 열고, 데이터 흐름은 그대로입니다. 방화벽 설정은 바꿀 필요가 없습니다.
 - 측정 관련 옵션(`--prompt-len` 이하)은 0번 노드의 값만 쓰입니다.
 - `--prefill-each`가 없으면 프롬프트를 지연 없이 한 번만 처리하고, 그 KV 캐시에서 지연별 생성을 반복합니다(첫 토큰 시간은 지연 0의 값).
 - `prompt_gpl3.json`은 GPL-3 라이선스 본문을 Ouro 토크나이저로 나눈 7639토큰입니다.
