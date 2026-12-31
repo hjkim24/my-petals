@@ -31,6 +31,11 @@ for key in sorted(groups):
           f"{st.mean(r['compute_ms'] for r in rows):.1f}", f"{st.mean(first):.2f}" if first else "-", f"{rows[0]['messages_per_token']:g}",
           f"{rows[0]['payload_bytes_per_token'] / 1024:g}", f"{st.mean(joules):.2f}" if joules else "-",
           f"{peak / 2**30:.2f}", f"{min(free) / 2**20:.0f}" if free else "-")
+print("\nper-node compute ms/token (nodes 0..N-1), GPU MHz after the run")
+for key in sorted(groups):
+    rows = [r for r in groups[key] if "node_compute_ms" in r]
+    if rows:
+        print(*key[:3], f"{key[3]:g}", " ".join(f"{st.mean(c):.1f}" for c in zip(*(r["node_compute_ms"] for r in rows))), "|", *("-" if m is None else f"{m:.0f}" for m in rows[-1]["node_gpu_mhz"]))
 for (prompt, gen), seen in sorted(tokens.items()):
     placements, outputs = {r for r, _ in seen}, {t for _, t in seen}
     print(f"prompt {prompt}, {gen} tokens: replications {sorted(placements)} -> {'same tokens' if len(outputs) == 1 else f'{len(outputs)} DIFFERENT outputs'}")

@@ -1,5 +1,6 @@
 """Run one node of the ring. Node 0 also drives the benchmark. See looped/README.md."""
 import argparse
+import glob
 import json
 import os
 import resource
@@ -47,12 +48,21 @@ def timed_visit(model, visit, x, pos):
     y = model.run_visit(visit, x, pos)
     if model.device.type == "cuda":
         torch.cuda.synchronize()
-    return y, time.perf_counter() - start
+    spent = time.perf_counter() - start
+    model.compute_s = getattr(model, "compute_s", 0.0) + spent
+    return y, spent
+
+
+def gpu_mhz():
+    """Current GPU clock on a Jetson; boards without fixed clocks slow down while they wait for messages."""
+    for name in glob.glob("/sys/class/devfreq/*gpu*/cur_freq") + glob.glob("/sys/class/devfreq/*.ga10b/cur_freq"):
+        with open(name) as f:
+            return int(f.read()) / 1e6
 
 
 def report(model, meters):
     guard, meter = meters
-    r = {"lowest_available_bytes": guard.lowest if guard else None, "energy_j": meter.joules() if meter else None,
+    r = {"compute_s": getattr(model, "compute_s", 0.0), "gpu_mhz": gpu_mhz(), "lowest_available_bytes": guard.lowest if guard else None, "energy_j": meter.joules() if meter else None,
          "node": model.node, **model.memory(), "max_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024}
     if model.device.type == "cuda":
         r["cuda_peak_bytes"] = torch.cuda.max_memory_allocated()
@@ -184,6 +194,8 @@ def main():
             res, logits = drv.decode(prompt, first, a.gen, rtt / 2e3, rate)
             after = drv.reports()
             used = [y["energy_j"] - x["energy_j"] for x, y in zip(before, after) if y["energy_j"] is not None]
+            res["node_compute_ms"] = [1e3 * (y["compute_s"] - x["compute_s"]) / a.gen for x, y in zip(before, after)]
+            res["node_gpu_mhz"] = [y["gpu_mhz"] for y in after]
             res.update(prefill_s=prefill_s, prefill_rtt_ms=prefill_rtt, prefill_chunk=a.prefill_chunk,
                        payload_bytes_per_token=res["messages_per_token"] * cfg.hidden_size * dtype.itemsize,
                        joules_per_token=sum(used) / a.gen if len(used) == n else None)
